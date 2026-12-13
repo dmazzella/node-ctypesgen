@@ -1,0 +1,79 @@
+{
+  "name": "@node-ctypes/ctypesgen",
+  "version": "0.1.0",
+  "description": "Clang-AST C header binding generator for node-ctypes (ESM, TypeScript .d.ts/.ts, JSDoc, symbol rules, and Executor support)",
+  "author": "Damiano Mazzella",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dmazzella/node-ctypesgen.git"
+  },
+  "homepage": "https://github.com/dmazzella/node-ctypesgen#readme",
+  "bugs": {
+    "url": "https://github.com/dmazzella/node-ctypesgen/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "ctypesgen": "./bin/ctypesgen.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "import": "./dist/runtime/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "guides",
+    "CHANGELOG.md",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "keywords": [
+    "ctypes",
+    "ctypesgen",
+    "bindgen",
+    "ffi",
+    "clang",
+    "node-ctypes",
+    "typescript",
+    "c-bindings"
+  ],
+  "scripts": {
+    "clean": "node scripts/clean.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tests/tsconfig.json",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "test": "npm run build && npm run typecheck && node --test \"tests/unit/*.test.ts\" \"tests/integration/*.test.ts\"",
+    "test:unit": "node --test \"tests/unit/*.test.ts\"",
+    "test:integration": "npm run build && node --test \"tests/integration/*.test.ts\"",
+    "test:mirrored": "npm run build && NODE_CTYPES_NO_EXTERNAL_BUFFERS=1 node --test \"tests/integration/*.test.ts\"",
+    "docs": "typedoc",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test"
+  },
+  "peerDependencies": {
+    "node-ctypes": ">=2.18.0"
+  },
+  "peerDependenciesMeta": {
+    "node-ctypes": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "node-ctypes": "^2.18.2",
+    "typedoc": "^0.28.20",
+    "typescript": "~6.0.3"
+  }
+}

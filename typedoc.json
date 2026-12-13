@@ -1,0 +1,9 @@
+{
+  "entryPoints": ["src/index.ts", "src/runtime/index.ts"],
+  "out": "docs/api",
+  "tsconfig": "tsconfig.json",
+  "readme": "README.md",
+  "includeVersion": true,
+  "excludePrivate": true,
+  "excludeInternal": true
+}
