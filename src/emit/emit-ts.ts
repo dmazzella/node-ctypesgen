@@ -319,7 +319,7 @@ export function emitTypeScript(plan: PlannedModule, options: NormalizedOptions):
     null,
     2,
   );
-  const specWithBaseDir = libSpecJson.replace(/\}\s*$/, `,\n  "baseDir": import.meta.dirname\n}`);
+  const specWithBaseDir = libSpecJson.replace(/\n\}\s*$/, `,\n  "baseDir": import.meta.dirname\n}`);
   loaderLines.push(`export const LIBRARY_SPEC: LibrarySpec = globalThis.Object.freeze(${specWithBaseDir} as const);`);
   loaderLines.push("");
   if (options.executor && plan.functions.length > 0) {

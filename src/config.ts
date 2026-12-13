@@ -161,16 +161,44 @@ export function deriveDtsPath(outFile: string): string {
   return `${outFile}.d.ts`;
 }
 
+export function isLibraryPath(libraryName: string): boolean {
+  return libraryName.includes("/") || libraryName.includes("\\");
+}
+
 export function cleanLibraryBaseName(libraryName: string): string {
   return libraryName.replace(/^lib/, "").replace(/\.(dll|so(\.\d+)*|dylib)$/i, "");
 }
 
+function dedupeStrings(items: string[]): string[] {
+  return [...new Set(items)];
+}
+
 export function defaultLibrariesFor(libraryName: string): Required<PlatformLibraries> {
+  if (isLibraryPath(libraryName)) {
+    return {
+      win32: [libraryName],
+      darwin: [libraryName],
+      linux: [libraryName],
+    };
+  }
   const clean = cleanLibraryBaseName(libraryName);
+  const hasExplicitExt = /\.(dll|so(\.\d+)*|dylib)$/i.test(libraryName);
   return {
-    win32: [`${clean}.dll`, `lib${clean}.dll`],
-    darwin: [`lib${clean}.dylib`, `${clean}.dylib`],
-    linux: [`lib${clean}.so`, `${clean}.so`],
+    win32: dedupeStrings([
+      ...(hasExplicitExt && /\.dll$/i.test(libraryName) ? [libraryName] : []),
+      `${clean}.dll`,
+      `lib${clean}.dll`,
+    ]),
+    darwin: dedupeStrings([
+      ...(hasExplicitExt && /\.(dylib|so(\.\d+)*)$/i.test(libraryName) ? [libraryName] : []),
+      `lib${clean}.dylib`,
+      `${clean}.dylib`,
+    ]),
+    linux: dedupeStrings([
+      ...(hasExplicitExt && /\.so(\.\d+)*$/i.test(libraryName) ? [libraryName] : []),
+      `lib${clean}.so`,
+      `${clean}.so`,
+    ]),
   };
 }
 

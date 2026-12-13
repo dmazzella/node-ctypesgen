@@ -70,6 +70,10 @@ export function emitEmbeddedPreamble(
   for (const dir of pathOrOptions?.searchDirs ?? []) {
     const resolvedDir = __cg_path.resolve(dir);
     for (const file of platNames) {
+      if (__cg_path.isAbsolute(file)) {
+        if (__cg_isFile(file)) add(file);
+        continue;
+      }
       const full = __cg_path.join(resolvedDir, file);
       if (__cg_isFile(full)) add(full);
     }
@@ -78,13 +82,19 @@ export function emitEmbeddedPreamble(
   for (const dir of spec.runtimeLibdirs ?? []) {
     const resolvedDir = __cg_path.isAbsolute(dir) ? dir : __cg_path.resolve(baseDir, dir);
     for (const file of platNames) {
+      if (__cg_path.isAbsolute(file)) {
+        if (__cg_isFile(file)) add(file);
+        continue;
+      }
       const full = __cg_path.join(resolvedDir, file);
       if (__cg_isFile(full)) add(full);
     }
   }
-  const cleanName = spec.libraryName.replace(/^lib/, "").replace(/\\.(dll|so(\\.\\d+)*|dylib)$/i, "");
-  const discovered = ${findLibRef}(cleanName);
-  if (discovered) add(discovered);
+  if (!spec.libraryName.includes("/") && !spec.libraryName.includes("\\\\")) {
+    const cleanName = spec.libraryName.replace(/^lib/, "").replace(/\\.(dll|so(\\.\\d+)*|dylib)$/i, "");
+    const discovered = ${findLibRef}(cleanName);
+    if (discovered) add(discovered);
+  }
   for (const file of platNames) add(file);
   return candidates;
 }`);
@@ -225,6 +235,10 @@ export function emitEmbeddedPreamble(
   for (const dir of pathOrOptions?.searchDirs ?? []) {
     const resolvedDir = __cg_path.resolve(dir);
     for (const file of platNames) {
+      if (__cg_path.isAbsolute(file)) {
+        if (__cg_isFile(file)) add(file);
+        continue;
+      }
       const full = __cg_path.join(resolvedDir, file);
       if (__cg_isFile(full)) add(full);
     }
@@ -233,13 +247,19 @@ export function emitEmbeddedPreamble(
   for (const dir of spec.runtimeLibdirs ?? []) {
     const resolvedDir = __cg_path.isAbsolute(dir) ? dir : __cg_path.resolve(baseDir, dir);
     for (const file of platNames) {
+      if (__cg_path.isAbsolute(file)) {
+        if (__cg_isFile(file)) add(file);
+        continue;
+      }
       const full = __cg_path.join(resolvedDir, file);
       if (__cg_isFile(full)) add(full);
     }
   }
-  const cleanName = spec.libraryName.replace(/^lib/, "").replace(/\\.(dll|so(\\.\\d+)*|dylib)$/i, "");
-  const discovered = ${findLibRef}(cleanName);
-  if (discovered) add(discovered);
+  if (!spec.libraryName.includes("/") && !spec.libraryName.includes("\\\\")) {
+    const cleanName = spec.libraryName.replace(/^lib/, "").replace(/\\.(dll|so(\\.\\d+)*|dylib)$/i, "");
+    const discovered = ${findLibRef}(cleanName);
+    if (discovered) add(discovered);
+  }
   for (const file of platNames) add(file);
   return candidates;
 }`);
@@ -268,8 +288,8 @@ export function emitEmbeddedPreamble(
     blocks.push(`function __cg_bindFunction(
   lib: ${cdllRef},
   symbolName: string,
-  restype: FFIType | null,
-  argtypes: FFIType[],
+  restype: unknown,
+  argtypes: readonly unknown[],
   options?: { abi?: "cdecl" | "stdcall"; optional?: boolean },
 ): FFIFunction | undefined {
   if (options?.optional) {
@@ -281,7 +301,7 @@ export function emitEmbeddedPreamble(
     }
   }
   const fnOpts = options?.abi ? { abi: options.abi } : undefined;
-  return lib.func(symbolName, restype, argtypes, fnOpts);
+  return lib.func(symbolName, restype as FFIType | null, argtypes as FFIType[], fnOpts);
 }`);
   }
 

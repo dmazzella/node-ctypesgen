@@ -165,7 +165,7 @@ export function emitJavaScript(plan: PlannedModule, options: NormalizedOptions):
     2,
   );
   // Inject `baseDir: import.meta.dirname` so relative `runtimeLibdirs` resolve relative to this module
-  const specWithBaseDir = libSpecJson.replace(/\}\s*$/, `,\n  "baseDir": import.meta.dirname\n}`);
+  const specWithBaseDir = libSpecJson.replace(/\n\}\s*$/, `,\n  "baseDir": import.meta.dirname\n}`);
   loaderLines.push(`export const LIBRARY_SPEC = globalThis.Object.freeze(${specWithBaseDir});`);
   loaderLines.push("");
   if (options.executor && plan.functions.length > 0) {

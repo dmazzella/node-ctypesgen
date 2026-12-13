@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { defaultLibrariesFor } from "../../src/config.ts";
 import { openLibrary, resolveLibraryCandidates } from "../../src/runtime/index.ts";
 
 describe("runtime library resolver", () => {
@@ -62,5 +63,42 @@ describe("runtime library resolver", () => {
       else process.env[envKey] = prevEnv;
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("preserves path-based and macOS framework library names without mangling", () => {
+    const fwPath = "/System/Library/Frameworks/PCSC.framework/PCSC";
+    const fwLibs = defaultLibrariesFor(fwPath);
+    assert.deepEqual(fwLibs.darwin, [fwPath]);
+    assert.deepEqual(fwLibs.linux, [fwPath]);
+    assert.deepEqual(fwLibs.win32, [fwPath]);
+
+    const winPath = "C:\\Windows\\System32\\winscard.dll";
+    assert.deepEqual(defaultLibrariesFor(winPath).win32, [winPath]);
+
+    // Explicit versioned SONAME or cross-OS .so keeps explicit name first
+    assert.deepEqual(defaultLibrariesFor("libfoo.so.1").linux, ["libfoo.so.1", "libfoo.so", "foo.so"]);
+    assert.deepEqual(defaultLibrariesFor("libsofthsm2.so").darwin, [
+      "libsofthsm2.so",
+      "libsofthsm2.dylib",
+      "softhsm2.dylib",
+    ]);
+
+    // Bare name retains standard per-platform candidate list
+    assert.deepEqual(defaultLibrariesFor("pdfium"), {
+      win32: ["pdfium.dll", "libpdfium.dll"],
+      darwin: ["libpdfium.dylib", "pdfium.dylib"],
+      linux: ["libpdfium.so", "pdfium.so"],
+    });
+
+    // resolveLibraryCandidates keeps framework path verbatim even when searchDirs/runtimeLibdirs are set
+    const candidates = resolveLibraryCandidates(
+      {
+        libraryName: fwPath,
+        libraries: fwLibs,
+        runtimeLibdirs: ["/some/dir"],
+      },
+      { searchDirs: ["/other/dir"] },
+    );
+    assert.deepEqual(candidates, [fwPath]);
   });
 });

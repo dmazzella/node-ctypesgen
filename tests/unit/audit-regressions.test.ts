@@ -360,12 +360,16 @@ describe("audit regression suite — emitter collision safety, TS strictness & C
         typedef enum { class = 1, class_ = 2 } Mode;
         #define Mode 99
         #define CDLL 42
+        struct tm_like { int sec; long gmtoff; };
+        void register_localtime(struct tm_like *(*fn)(const long *));
         int mylog(const char *args, ...);
         void take_hostile(boolean b, object o, Object O, Error e, Set s, Structure st, POINTER p);
       `;
       const banner = "Line 1 of banner\nLine 2 of banner";
-      generate({ libraryName: "hostile", source, format: "ts", outFile: tsOut, banner });
-      generate({ libraryName: "hostile", source, format: "js", outFile: jsOut, banner });
+      const tsRes = generate({ libraryName: "hostile", source, format: "ts", outFile: tsOut, banner });
+      const jsRes = generate({ libraryName: "hostile", source, format: "js", outFile: jsOut, banner });
+      assert.ok(!tsRes.ts!.includes("\n,\n"), "LIBRARY_SPEC must not emit an orphan comma line");
+      assert.ok(!jsRes.js!.includes("\n,\n"), "LIBRARY_SPEC must not emit an orphan comma line");
 
       fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(tmp, "node_modules"), "junction");
       fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ type: "module" }), "utf8");

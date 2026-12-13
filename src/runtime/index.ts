@@ -11,7 +11,7 @@ import {
   type PointerInstance,
   type PointerTypeDef,
 } from "node-ctypes";
-import { cleanLibraryBaseName, type CallingConvention } from "../config.ts";
+import { cleanLibraryBaseName, isLibraryPath, type CallingConvention } from "../config.ts";
 
 export interface LibrarySpec {
   readonly libraryName: string;
@@ -103,6 +103,10 @@ export function resolveLibraryCandidates(
   for (const dir of pathOrOptions?.searchDirs ?? []) {
     const resolvedDir = path.resolve(dir);
     for (const file of platNames) {
+      if (path.isAbsolute(file)) {
+        if (isFileSync(file)) add(file);
+        continue;
+      }
       const full = path.join(resolvedDir, file);
       if (isFileSync(full)) add(full);
     }
@@ -112,13 +116,19 @@ export function resolveLibraryCandidates(
   for (const dir of spec.runtimeLibdirs ?? []) {
     const resolvedDir = path.isAbsolute(dir) ? dir : path.resolve(baseDir, dir);
     for (const file of platNames) {
+      if (path.isAbsolute(file)) {
+        if (isFileSync(file)) add(file);
+        continue;
+      }
       const full = path.join(resolvedDir, file);
       if (isFileSync(full)) add(full);
     }
   }
 
-  const discovered = find_library(cleanLibraryBaseName(spec.libraryName));
-  if (discovered) add(discovered);
+  if (!isLibraryPath(spec.libraryName)) {
+    const discovered = find_library(cleanLibraryBaseName(spec.libraryName));
+    if (discovered) add(discovered);
+  }
 
   for (const file of platNames) {
     add(file);
@@ -168,8 +178,8 @@ export function openLibrary(
 export function bindFunction(
   lib: CDLL,
   symbolName: string,
-  restype: FFIType | null,
-  argtypes: FFIType[],
+  restype: unknown,
+  argtypes: readonly unknown[],
   options?: BindFunctionOptions,
 ): FFIFunction | undefined {
   if (options?.optional) {
@@ -181,7 +191,7 @@ export function bindFunction(
     }
   }
   const fnOpts = options?.abi ? { abi: options.abi } : undefined;
-  return lib.func(symbolName, restype, argtypes, fnOpts);
+  return lib.func(symbolName, restype as FFIType | null, argtypes as FFIType[], fnOpts);
 }
 
 /**
