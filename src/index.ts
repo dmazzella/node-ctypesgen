@@ -99,6 +99,9 @@ export function generate(options: GenerateOptions): GenerateResult {
       writtenFiles.push(outPath);
       if (emitted.dts !== undefined && normalized.outDtsFile !== undefined) {
         const dtsPath = path.resolve(normalized.cwd, normalized.outDtsFile);
+        if (dtsPath === outPath) {
+          throw new Error(`outDtsFile ("${dtsPath}") must not be identical to outFile ("${outPath}")`);
+        }
         fs.mkdirSync(path.dirname(dtsPath), { recursive: true });
         fs.writeFileSync(dtsPath, emitted.dts, "utf8");
         writtenFiles.push(dtsPath);

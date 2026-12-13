@@ -21,32 +21,41 @@ export interface ClangTypeRef {
 }
 
 export interface ClangNode {
-  id?: string;
+  id: string;
   kind: string;
   loc?: ClangSourceLoc;
   range?: ClangSourceRange;
+  isImplicit?: boolean;
+  isReferenced?: boolean;
   name?: string;
   mangledName?: string;
-  isImplicit?: boolean;
-  implicit?: boolean;
-  isUsed?: boolean;
-  isReferenced?: boolean;
-  tagUsed?: "struct" | "union" | "class" | "enum";
+  tagUsed?: "struct" | "union" | "enum" | "class";
   completeDefinition?: boolean;
-  isBitfield?: boolean;
-  variadic?: boolean;
-  storageClass?: string;
-  inline?: boolean;
   type?: ClangTypeRef;
   fixedUnderlyingType?: ClangTypeRef;
+  storageClass?: string;
+  inline?: boolean;
+  variadic?: boolean;
+  isBitfield?: boolean;
   value?: string | number | boolean;
+  valueCategory?: string;
+  opcode?: string;
   text?: string;
   param?: string;
-  size?: number;
-  decl?: { id?: string; kind?: string; name?: string };
-  ownedTagDecl?: { id?: string; kind?: string; name?: string };
+  paramIdx?: number;
+  args?: string[];
   previousDecl?: string;
-  parentDeclContextId?: string;
+  decl?: {
+    id: string;
+    kind: string;
+    name?: string;
+    tagUsed?: string;
+  };
+  ownedTagDecl?: {
+    id: string;
+    kind: string;
+    name?: string;
+  };
   inner?: ClangNode[];
 }
 

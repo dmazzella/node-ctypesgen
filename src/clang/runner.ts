@@ -12,43 +12,60 @@ export interface ClangInvocationResult {
   preprocessedMacros?: string;
 }
 
-function buildUmbrellaSource(options: NormalizedOptions): { input: string; entryHeaderPaths: Set<string> } {
+function isFileSync(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function buildUmbrellaSource(options: NormalizedOptions): {
+  input: string;
+  includeFlagArgs: string[];
+  entryHeaderPaths: Set<string>;
+} {
   const entryHeaderPaths = new Set<string>();
-  const lines: string[] = [];
+  const includeFlagArgs: string[] = [];
 
   for (const header of options.headers) {
-    let includeTarget = header;
-    const resolved = path.isAbsolute(header) ? header : path.resolve(options.cwd, header);
-    if (fs.existsSync(resolved)) {
-      includeTarget = resolved;
-      entryHeaderPaths.add(resolved);
+    let resolvedTarget: string | undefined;
+    const direct = path.isAbsolute(header) ? header : path.resolve(options.cwd, header);
+    if (isFileSync(direct)) {
+      resolvedTarget = direct;
     } else {
-      // Search configured includeDirs so entryHeaderPaths captures exact file path
       for (const inc of options.includeDirs) {
         const incResolved = path.resolve(options.cwd, inc, header);
-        if (fs.existsSync(incResolved)) {
-          includeTarget = incResolved;
-          entryHeaderPaths.add(incResolved);
+        if (isFileSync(incResolved)) {
+          resolvedTarget = incResolved;
           break;
         }
       }
     }
-    entryHeaderPaths.add(header);
-    const escaped = includeTarget.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    lines.push(`#include "${escaped}"`);
+
+    if (resolvedTarget !== undefined) {
+      entryHeaderPaths.add(resolvedTarget);
+      entryHeaderPaths.add(header);
+      // `-include <path>` avoids all C11 #include header-name escaping pitfalls (Windows \, UNC, quotes)
+      includeFlagArgs.push("-include", resolvedTarget);
+    } else {
+      // Bare/system header resolved via clang's own include paths (`-I` in clangArgs or system SDKs)
+      entryHeaderPaths.add(header);
+      includeFlagArgs.push("-include", header);
+    }
   }
 
+  const lines: string[] = [];
   if (options.source !== undefined) {
     entryHeaderPaths.add("<stdin>");
     entryHeaderPaths.add(options.sourceName);
     lines.push(options.source);
   }
-
   lines.push("");
-  return { input: lines.join("\n"), entryHeaderPaths };
+  return { input: lines.join("\n"), includeFlagArgs, entryHeaderPaths };
 }
 
-function buildCommonClangArgs(options: NormalizedOptions): string[] {
+function buildCommonClangArgs(options: NormalizedOptions, includeFlagArgs: string[]): string[] {
   const args: string[] = ["-x", "c"];
   if (options.target) {
     args.push(`--target=${options.target}`);
@@ -66,6 +83,7 @@ function buildCommonClangArgs(options: NormalizedOptions): string[] {
   for (const extra of options.clangArgs) {
     args.push(extra);
   }
+  args.push(...includeFlagArgs);
   return args;
 }
 
@@ -94,8 +112,8 @@ function runClang(clangPath: string, args: string[], input: string, cwd: string)
 }
 
 export function invokeClang(options: NormalizedOptions): ClangInvocationResult {
-  const { input, entryHeaderPaths } = buildUmbrellaSource(options);
-  const commonArgs = buildCommonClangArgs(options);
+  const { input, includeFlagArgs, entryHeaderPaths } = buildUmbrellaSource(options);
+  const commonArgs = buildCommonClangArgs(options, includeFlagArgs);
 
   // 1. JSON AST dump (with comment parsing when enabled)
   const astArgs = [...commonArgs, "-Xclang", "-ast-dump=json", "-fsyntax-only"];
@@ -113,7 +131,7 @@ export function invokeClang(options: NormalizedOptions): ClangInvocationResult {
   }
 
   // 2. Recover #pragma pack(N) numeric byte values only when MaxFieldAlignmentAttr is present
-  let pragmaPacks: PragmaPackIndex = { byLocKey: new Map(), byName: new Map() };
+  let pragmaPacks: PragmaPackIndex = { orderedPacks: [], byLocKey: new Map(), byName: new Map() };
   if (hasMaxFieldAlignmentAttrs(ast)) {
     const textAstArgs = [...commonArgs, "-Xclang", "-ast-dump", "-fno-color-diagnostics", "-fsyntax-only", "-"];
     const textAst = runClang(options.clangPath, textAstArgs, input, options.cwd);

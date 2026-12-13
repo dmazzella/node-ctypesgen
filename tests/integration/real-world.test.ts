@@ -10,6 +10,7 @@ import { generate } from "../../src/index.ts";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..", "..");
 const pdfiumDir = path.join(repoRoot, "tests", "fixtures", "pdfium_like");
+const tscJsPath = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");
 
 describe("real-world PDFium-like multi-header generation", () => {
   it("generates strict JS+d.ts and TS bindings for multi-header PDFium API with zero tsc errors", () => {
@@ -40,7 +41,6 @@ describe("real-world PDFium-like multi-header generation", () => {
       const tsPath = path.join(tmp, "raw.ts");
       const tsRes = generate({ ...baseOpts, format: "ts", outFile: tsPath });
 
-      // Verify key structures, cyclic callback structs, macros, and optional symbols
       assert.ok(jsRes.plan.functions.length >= 25, `Expected >=25 functions, got ${jsRes.plan.functions.length}`);
       assert.ok(jsRes.plan.deferredRecords.has("struct_FPDF_FILEWRITE_"));
       assert.ok(jsRes.plan.deferredRecords.has("struct__FPDF_FORMFILLINFO"));
@@ -50,14 +50,13 @@ describe("real-world PDFium-like multi-header generation", () => {
       assert.equal(tsRes.plan.macros.find((m) => m.name === "FPDF_INCREMENTAL")?.value, 1);
       assert.equal(tsRes.plan.macros.find((m) => m.name === "FPDFBitmap_BGRA")?.value, 4);
 
-      // Write consumer verifying strict TS compatibility across all opaque handles & structs
       fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(tmp, "node_modules"), "junction");
       fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ type: "module" }), "utf8");
 
       fs.writeFileSync(
         path.join(tmp, "consumer.ts"),
         `
-        import { Executor, byref } from "node-ctypes";
+        import { CFUNCTYPE, Executor, POINTER, byref, c_int32, c_ulong, c_void, c_void_p } from "node-ctypes";
         import {
           FPDF_ANNOT,
           FPDF_INCREMENTAL,
@@ -67,6 +66,8 @@ describe("real-world PDFium-like multi-header generation", () => {
           FS_MATRIX,
           FS_RECTF,
           loadLibrary,
+          struct_FPDF_FILEWRITE_,
+          struct__FPDF_FORMFILLINFO,
           type FPDF_DOCUMENT,
           type FPDF_PAGE,
           type FPDF_BITMAP,
@@ -90,14 +91,17 @@ describe("real-world PDFium-like multi-header generation", () => {
           const clip = new FS_RECTF({ left: 0, top: 0, right: 800, bottom: 600 });
           await pdfium.FPDF_RenderPageBitmapWithMatrix(bmp, page, byref(matrix), byref(clip), FPDF_ANNOT);
 
-          const writer = new FPDF_FILEWRITE({ version: 1, WriteBlock: null });
+          const WriteProto = CFUNCTYPE(c_int32, POINTER(struct_FPDF_FILEWRITE_), c_void_p, c_ulong);
+          const writer = new FPDF_FILEWRITE({ version: 1, WriteBlock: WriteProto(0n) });
+          // @ts-expect-error CFUNCTYPE struct field does not accept null
+          writer.WriteBlock = null;
           await pdfium.FPDF_SaveAsCopy(doc, byref(writer), FPDF_INCREMENTAL);
 
-          const ffi = new FPDF_FORMFILLINFO({ version: 1, Release: null });
+          const ReleaseProto = CFUNCTYPE(c_void, POINTER(struct__FPDF_FORMFILLINFO));
+          const ffi = new FPDF_FORMFILLINFO({ version: 1, Release: ReleaseProto(0n) });
           const form = await pdfium.FPDFDOC_InitFormFillEnvironment(doc, byref(ffi));
           await pdfium.FPDFDOC_ExitFormFillEnvironment(form);
 
-          // Optional XFA function
           if (pdfium.FPDF_LoadXFA) {
             await pdfium.FPDF_LoadXFA(doc);
           }
@@ -123,6 +127,8 @@ describe("real-world PDFium-like multi-header generation", () => {
               module: "NodeNext",
               moduleResolution: "NodeNext",
               strict: true,
+              noUnusedLocals: true,
+              noUnusedParameters: true,
               noEmit: true,
               allowImportingTsExtensions: true,
               erasableSyntaxOnly: true,
@@ -138,16 +144,15 @@ describe("real-world PDFium-like multi-header generation", () => {
         "utf8",
       );
 
-      const tscBin = path.join(repoRoot, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
       try {
-        execFileSync(tscBin, ["-p", tsconfigPath, "--noEmit"], {
+        execFileSync(process.execPath, [tscJsPath, "-p", tsconfigPath, "--noEmit"], {
           cwd: repoRoot,
           encoding: "utf8",
           stdio: ["pipe", "pipe", "pipe"],
         });
       } catch (err) {
-        const e = err as { stdout?: string; stderr?: string };
-        assert.fail(`tsc --strict failed on PDFium-like bindings:\n${e.stdout ?? ""}\n${e.stderr ?? ""}`);
+        const e = err as { stdout?: string; stderr?: string; message?: string };
+        assert.fail(`tsc --strict failed on PDFium-like bindings:\n${e.stdout ?? ""}\n${e.stderr ?? ""}\n${e.message ?? ""}`);
       }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -179,13 +184,15 @@ describe("real-world PDFium-like multi-header generation", () => {
       fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(tmp, "node_modules"), "junction");
       fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ type: "module" }), "utf8");
 
-      const tscBin = path.join(repoRoot, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
       execFileSync(
-        tscBin,
+        process.execPath,
         [
+          tscJsPath,
           "--ignoreConfig",
           "--noEmit",
           "--strict",
+          "--noUnusedLocals",
+          "--noUnusedParameters",
           "--target",
           "ES2024",
           "--module",

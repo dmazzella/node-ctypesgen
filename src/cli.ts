@@ -37,7 +37,7 @@ Required:
   <headers...>                       One or more C header paths (or configured via --config)
 
 Output:
-  -o, --out <file>                   Output file path (.js or .ts; stdout if omitted)
+  -o, --out <file>                   Output file path (.js/.mjs/.ts; stdout if omitted)
   --out-dts <file>                   Explicit .d.ts output path when --format js
   --format <js|ts>                   Emit JS + .d.ts ("js", default) or single-file TS ("ts")
   --banner <text>                    Custom header comment banner
@@ -50,10 +50,11 @@ Library Resolution & Runtime:
   --linux-lib <name>                 Linux library filename candidate (repeatable)
   --binding-mode <lazy|eager>        Function binding strategy (default: lazy)
   --calling-conv <cdecl|stdcall>     Default calling convention (default: cdecl)
-  --no-embed-preamble                Import runtime helpers instead of embedding them inline
+  --embed-preamble / --no-embed-preamble
+                                     Inline runtime helpers (default) or import from --runtime-import
   --runtime-import <specifier>       Runtime module specifier (default: @node-ctypes/ctypesgen/runtime)
   --node-ctypes-import <specifier>   node-ctypes module specifier (default: node-ctypes)
-  --no-executor                      Do not generate .on(executor) typed proxy
+  --executor / --no-executor         Generate .on(executor) typed proxy (default: enabled)
 
 Clang & Preprocessing:
   -I, --include <dir>                Add C include directory (repeatable)
@@ -67,13 +68,14 @@ Filtering & Codegen:
   --symbol-rule <action>:<regex>[:kind]
                                      Ordered rule: action=always|if_needed|never|optional,
                                      optional kind=function|struct|union|enum|typedef|macro|variable
-  --all-headers                      Include symbols from all non-system included headers
+  --all-headers / --no-all-headers   Include symbols from all non-system included headers
   --header-pattern <regex>           Treat matching header paths as primary (repeatable)
-  --include-system                   Also include symbols from system headers
+  --include-system / --no-include-system
+                                     Also include symbols from system headers
   --string-pointer-mode <mode>       string (default) | const-string | pointer
   --type-override <name>=<expr>      Map typedef name to explicit node-ctypes expression
-  --no-macros                        Skip #define macro constant extraction
-  --no-comments                      Skip C/Doxygen JSDoc extraction
+  --macros / --no-macros             Enable/disable #define macro constant extraction
+  --comments / --no-comments         Enable/disable C/Doxygen JSDoc extraction
 
 General:
   -c, --config <file.json>           Load GenerateOptions JSON config (CLI flags override)
@@ -93,21 +95,28 @@ export function parseSymbolRuleArg(raw: string): SymbolRule {
     throw new Error(`Invalid --symbol-rule action "${action}": expected always | if_needed | never | optional`);
   }
   const rest = raw.slice(firstColon + 1);
-  // Check if trailing :<kind> is present
+  if (!rest || rest.startsWith(":")) {
+    throw new Error(`Invalid --symbol-rule "${raw}": empty regex pattern`);
+  }
+
   const lastColon = rest.lastIndexOf(":");
   let patternStr = rest;
   let kind: SymbolKind | undefined;
   if (lastColon > 0) {
-    const maybeKind = rest.slice(lastColon + 1) as SymbolKind;
-    if (VALID_KINDS.has(maybeKind)) {
+    const tail = rest.slice(lastColon + 1);
+    if (VALID_KINDS.has(tail as SymbolKind)) {
       patternStr = rest.slice(0, lastColon);
-      kind = maybeKind;
+      kind = tail as SymbolKind;
+    } else if (/^[a-z]+$/.test(tail) && !rest.includes("(")) {
+      // Catch obvious kind typos like `never:^foo:func` while still permitting regexes with `:` (e.g. `(?:foo)`)
+      throw new Error(
+        `Invalid --symbol-rule kind "${tail}": expected function | struct | union | enum | typedef | macro | variable`,
+      );
     }
   }
   if (!patternStr) {
     throw new Error(`Invalid --symbol-rule "${raw}": empty regex pattern`);
   }
-  // Validate regex early
   new RegExp(patternStr);
   return { action, pattern: patternStr, kind };
 }
@@ -119,7 +128,42 @@ export interface ParsedCliArgs {
   version: boolean;
 }
 
-export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): ParsedCliArgs {
+function isFileSync(p: string): boolean {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Expand `--flag=value` into `["--flag", "value"]` (stopping after `--`). */
+function expandEqualsFlags(argv: readonly string[]): string[] {
+  const out: string[] = [];
+  let passthrough = false;
+  for (const arg of argv) {
+    if (passthrough) {
+      out.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      passthrough = true;
+      out.push(arg);
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq > 2) {
+        out.push(arg.slice(0, eq), arg.slice(eq + 1));
+        continue;
+      }
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+export function parseCliArgs(rawArgv: readonly string[], cwd = process.cwd()): ParsedCliArgs {
+  const argv = expandEqualsFlags(rawArgv);
   let help = false;
   let version = false;
   let quiet = false;
@@ -254,6 +298,10 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
       callingConv = val;
       continue;
     }
+    if (arg === "--embed-preamble") {
+      embedPreamble = true;
+      continue;
+    }
     if (arg === "--no-embed-preamble") {
       embedPreamble = false;
       continue;
@@ -264,6 +312,10 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
     }
     if (arg === "--node-ctypes-import") {
       [nodeCtypesImport, i] = takeValue(i, arg);
+      continue;
+    }
+    if (arg === "--executor") {
+      executor = true;
       continue;
     }
     if (arg === "--no-executor") {
@@ -324,6 +376,10 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
       allHeaders = true;
       continue;
     }
+    if (arg === "--no-all-headers") {
+      allHeaders = false;
+      continue;
+    }
     if (arg === "--header-pattern") {
       const [val, ni] = takeValue(i, arg);
       i = ni;
@@ -332,6 +388,10 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
     }
     if (arg === "--include-system") {
       includeSystemHeaders = true;
+      continue;
+    }
+    if (arg === "--no-include-system") {
+      includeSystemHeaders = false;
       continue;
     }
     if (arg === "--string-pointer-mode") {
@@ -347,14 +407,23 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
       const [val, ni] = takeValue(i, arg);
       i = ni;
       const eq = val.indexOf("=");
-      if (eq <= 0) {
+      const rhs = eq > 0 ? val.slice(eq + 1).trim() : "";
+      if (eq <= 0 || !rhs) {
         throw new Error(`Invalid --type-override "${val}": expected <name>=<expr>`);
       }
-      typeOverrides[val.slice(0, eq)] = val.slice(eq + 1);
+      typeOverrides[val.slice(0, eq)] = rhs;
+      continue;
+    }
+    if (arg === "--macros") {
+      macros = true;
       continue;
     }
     if (arg === "--no-macros") {
       macros = false;
+      continue;
+    }
+    if (arg === "--comments") {
+      comments = true;
       continue;
     }
     if (arg === "--no-comments") {
@@ -381,18 +450,42 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
   }
 
   let baseConfig: Partial<GenerateOptions> = {};
-  let configDir = cwd;
+  let configBaseDir = cwd;
   if (configPath) {
     const resolvedConfig = path.resolve(cwd, configPath);
-    configDir = path.dirname(resolvedConfig);
-    baseConfig = JSON.parse(fs.readFileSync(resolvedConfig, "utf8")) as Partial<GenerateOptions>;
+    const configDir = path.dirname(resolvedConfig);
+    const rawJson: unknown = JSON.parse(fs.readFileSync(resolvedConfig, "utf8"));
+    if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+      throw new Error(`Config file "${configPath}" must contain a JSON object`);
+    }
+    baseConfig = rawJson as Partial<GenerateOptions>;
+    configBaseDir = baseConfig.cwd ? path.resolve(configDir, baseConfig.cwd) : configDir;
   }
 
-  const effectiveOutFile = outFile ?? baseConfig.outFile;
+  // Resolve CLI-supplied relative paths against caller's `cwd` so `--config` directory never hijacks CLI paths
+  const resolvedCliOutFile = outFile !== undefined ? path.resolve(cwd, outFile) : undefined;
+  const resolvedCliOutDtsFile = outDtsFile !== undefined ? path.resolve(cwd, outDtsFile) : undefined;
+  const resolvedCliIncludeDirs = includeDirs.map((d) => path.resolve(cwd, d));
+  const resolvedCliHeaders = headers.map((h) => {
+    const candidate = path.resolve(cwd, h);
+    return isFileSync(candidate) ? candidate : h;
+  });
+
+  const effectiveOutFile =
+    resolvedCliOutFile ??
+    (baseConfig.outFile !== undefined ? path.resolve(configBaseDir, baseConfig.outFile) : undefined);
+  const effectiveOutDtsFile =
+    resolvedCliOutDtsFile ??
+    (baseConfig.outDtsFile !== undefined ? path.resolve(configBaseDir, baseConfig.outDtsFile) : undefined);
+
+  if (effectiveOutDtsFile !== undefined && effectiveOutFile === undefined) {
+    throw new Error("--out-dts requires -o / --out to be specified");
+  }
+
   const effectiveFormat: OutputFormat =
     format ??
     baseConfig.format ??
-    (effectiveOutFile && /\.m?ts$/i.test(effectiveOutFile) ? "ts" : "js");
+    (effectiveOutFile && /\.[mc]?ts$/i.test(effectiveOutFile) ? "ts" : "js");
 
   const mergedLibraries =
     winLibs.length > 0 || darwinLibs.length > 0 || linuxLibs.length > 0 || baseConfig.libraries
@@ -408,19 +501,19 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
     throw new Error("Missing required option: -l / --library <name>");
   }
 
-  const mergedHeaders = [...(baseConfig.headers ?? []), ...headers];
+  const mergedHeaders = [...(baseConfig.headers ?? []), ...resolvedCliHeaders];
   if (mergedHeaders.length === 0 && baseConfig.source === undefined) {
     throw new Error("At least one C header file is required");
   }
 
   const options: GenerateOptions = {
     ...baseConfig,
-    cwd: baseConfig.cwd ? path.resolve(configDir, baseConfig.cwd) : configDir,
+    cwd: configBaseDir,
     libraryName: finalLibraryName,
     headers: mergedHeaders,
     libraries: mergedLibraries,
     outFile: effectiveOutFile,
-    outDtsFile: outDtsFile ?? baseConfig.outDtsFile,
+    outDtsFile: effectiveOutDtsFile,
     format: effectiveFormat,
     banner: banner ?? baseConfig.banner,
     runtimeLibdirs: [...(baseConfig.runtimeLibdirs ?? []), ...runtimeLibdirs],
@@ -431,7 +524,7 @@ export function parseCliArgs(argv: readonly string[], cwd = process.cwd()): Pars
     runtimeImport: runtimeImport ?? baseConfig.runtimeImport,
     nodeCtypesImport: nodeCtypesImport ?? baseConfig.nodeCtypesImport,
     executor: executor ?? baseConfig.executor,
-    includeDirs: [...(baseConfig.includeDirs ?? []), ...includeDirs],
+    includeDirs: [...(baseConfig.includeDirs ?? []), ...resolvedCliIncludeDirs],
     defines: [...(baseConfig.defines ?? []), ...defines],
     undefines: [...(baseConfig.undefines ?? []), ...undefines],
     target: target ?? baseConfig.target,
@@ -493,7 +586,6 @@ export function runCli(
   }
 }
 
-// Execute when invoked directly
 const isDirectMain =
   process.argv[1] !== undefined &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

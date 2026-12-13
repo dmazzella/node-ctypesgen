@@ -39,6 +39,8 @@ export type IrType =
       params: IrFunctionParam[];
       variadic: boolean;
       callingConv: CallingConvention;
+      /** `true` for function pointers `int (*)(int)`, `false` for bare function types `int (int)`. */
+      isPointer: boolean;
     }
   | { kind: "override"; expr: string };
 
@@ -58,6 +60,7 @@ export interface IrField {
 export interface IrSourceLocation {
   file: string;
   line: number;
+  col?: number;
   isSystemHeader: boolean;
 }
 
@@ -74,6 +77,7 @@ export interface IrRecordDecl {
   align?: number;
   comment?: ExtractedComment;
   loc: IrSourceLocation;
+  extraLocs?: IrSourceLocation[];
 }
 
 export interface IrEnumMember {
@@ -86,11 +90,14 @@ export interface IrEnumDecl {
   kind: "enum";
   /** Exported enum type/group name (synthetic if anonymous in C). */
   name: string;
+  /** Original C enum tag name if named in C. */
+  cTagName?: string;
   isAnonymous: boolean;
   underlying: ScalarCType;
   members: IrEnumMember[];
   comment?: ExtractedComment;
   loc: IrSourceLocation;
+  extraLocs?: IrSourceLocation[];
 }
 
 export interface IrTypedefDecl {
@@ -99,12 +106,13 @@ export interface IrTypedefDecl {
   target: IrType;
   comment?: ExtractedComment;
   loc: IrSourceLocation;
+  extraLocs?: IrSourceLocation[];
 }
 
 export interface IrFunctionDecl {
   kind: "function";
   name: string;
-  /** C exported symbol name (usually same as `name`). */
+  /** C exported symbol name (usually same as `name`, or overridden by `AsmLabelAttr`). */
   symbolName: string;
   returnType: IrType;
   params: IrFunctionParam[];
@@ -113,6 +121,7 @@ export interface IrFunctionDecl {
   optional: boolean;
   comment?: ExtractedComment;
   loc: IrSourceLocation;
+  extraLocs?: IrSourceLocation[];
 }
 
 export interface IrVariableDecl {
@@ -120,9 +129,12 @@ export interface IrVariableDecl {
   name: string;
   symbolName: string;
   type: IrType;
+  /** `true` for incomplete `extern T arr[];` globals whose symbol address is the array base. */
+  isIncompleteArray?: boolean;
   optional: boolean;
   comment?: ExtractedComment;
   loc: IrSourceLocation;
+  extraLocs?: IrSourceLocation[];
 }
 
 export interface IrMacroDecl {
@@ -152,16 +164,22 @@ export interface IrModule {
   diagnostics: string[];
 }
 
+export type PostDeferredStep =
+  | { kind: "fields"; record: IrRecordDecl }
+  | { kind: "typedef"; decl: IrTypedefDecl };
+
 export interface PlannedModule {
-  /** Topologically ordered declarations to emit. */
+  /** Topologically ordered declarations to emit before deferred `_fields_` assignments. */
   orderedDecls: IrDecl[];
   /** Record names that need deferred `_fields_` assignment due to forward/cyclic pointer references. */
   deferredRecords: Set<string>;
+  /** Interleaved topological order of deferred `_fields_` assignments and post-deferred typedefs (e.g. `ARRAY(DeferredStruct, N)`). */
+  postDeferredSteps: PostDeferredStep[];
   /** Enum constants selected for top-level export. */
   enumConstants: IrEnumMember[];
   /** Functions selected for binding (in deterministic order). */
   functions: IrFunctionDecl[];
-  /** Global variables selected for `in_dll` binding. */
+  /** Global variables selected for `in_dll` / address binding. */
   variables: IrVariableDecl[];
   /** Macros selected for top-level export. */
   macros: IrMacroDecl[];

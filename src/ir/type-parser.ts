@@ -5,18 +5,31 @@ export interface TypeResolveContext {
   defaultCallingConv: CallingConvention;
   stringPointerMode: StringPointerMode;
   typeOverrides: Record<string, string>;
-  /** Lookup for known C tag (`struct foo` / `union bar`) -> IR record name. */
   resolveRecordName: (tag: "struct" | "union", cName: string) => string | undefined;
-  /** Lookup for known C enum (`enum baz`) -> IR enum name + underlying type. */
   resolveEnum: (cName: string) => { name: string; underlying: ScalarCType } | undefined;
-  /** Lookup for known typedef name -> whether it exists as an IR typedef or record. */
   hasTypedef: (name: string) => boolean;
-  /** Lookup for desugared type string when a typedef is filtered/internal. */
   resolveRecordAlias?: (name: string) => { name: string; tag: "struct" | "union" } | undefined;
   resolveEnumAlias?: (name: string) => { name: string; underlying: ScalarCType } | undefined;
+  isNonPointerFunctionTypedef?: (name: string) => boolean;
+  onDiagnostic?: (message: string) => void;
 }
 
+/**
+ * Standard C/POSIX portable typedefs preserved as portable `node-ctypes` primitives
+ * rather than desugaring to host-specific bit widths (e.g. LP64 vs LLP64).
+ */
 const PORTABLE_TYPEDEFS: Record<string, ScalarCType> = {
+  size_t: "c_size_t",
+  ssize_t: "c_ssize_t",
+  ptrdiff_t: "c_ssize_t",
+  intptr_t: "c_ssize_t",
+  uintptr_t: "c_size_t",
+  wchar_t: "c_wchar",
+  char8_t: "c_uint8",
+  char16_t: "c_uint16",
+  char32_t: "c_uint32",
+  bool: "c_bool",
+  _Bool: "c_bool",
   int8_t: "c_int8",
   uint8_t: "c_uint8",
   int16_t: "c_int16",
@@ -25,18 +38,8 @@ const PORTABLE_TYPEDEFS: Record<string, ScalarCType> = {
   uint32_t: "c_uint32",
   int64_t: "c_int64",
   uint64_t: "c_uint64",
-  size_t: "c_size_t",
-  ssize_t: "c_ssize_t",
-  ptrdiff_t: "c_ssize_t",
-  intptr_t: "c_ssize_t",
-  uintptr_t: "c_size_t",
-  wchar_t: "c_wchar",
-  bool: "c_bool",
-  _Bool: "c_bool",
-  __int8: "c_int8",
-  __int16: "c_int16",
-  __int32: "c_int32",
-  __int64: "c_int64",
+  intmax_t: "c_int64",
+  uintmax_t: "c_uint64",
 };
 
 const BUILTIN_SCALARS: Record<string, ScalarCType> = {
@@ -63,6 +66,8 @@ const BUILTIN_SCALARS: Record<string, ScalarCType> = {
   "signed long int": "c_long",
   "unsigned long": "c_ulong",
   "unsigned long int": "c_ulong",
+  "long unsigned": "c_ulong",
+  "long unsigned int": "c_ulong",
   "long long": "c_int64",
   "long long int": "c_int64",
   "signed long long": "c_int64",
@@ -73,70 +78,83 @@ const BUILTIN_SCALARS: Record<string, ScalarCType> = {
   double: "c_double",
   "long double": "c_longdouble",
   wchar_t: "c_wchar",
+  __int8: "c_int8",
+  "signed __int8": "c_int8",
+  "unsigned __int8": "c_uint8",
+  __int16: "c_int16",
+  "signed __int16": "c_int16",
+  "unsigned __int16": "c_uint16",
+  __int32: "c_int32",
+  "signed __int32": "c_int32",
+  "unsigned __int32": "c_uint32",
+  __int64: "c_int64",
+  "signed __int64": "c_int64",
+  "unsigned __int64": "c_uint64",
 };
 
+const SPECIFIER_WORDS = new Set([
+  "void",
+  "_Bool",
+  "bool",
+  "char",
+  "signed",
+  "unsigned",
+  "short",
+  "int",
+  "long",
+  "float",
+  "double",
+  "wchar_t",
+  "__int8",
+  "__int16",
+  "__int32",
+  "__int64",
+  "__int128",
+  "_Complex",
+  "__complex__",
+  "_Float16",
+  "__fp16",
+]);
+
+const CVR_QUALIFIERS = new Set([
+  "const",
+  "volatile",
+  "restrict",
+  "__restrict",
+  "__restrict__",
+  "_Nullable",
+  "_Nonnull",
+  "_Null_unspecified",
+  "__nullable",
+  "__nonnull",
+  "__ptr32",
+  "__ptr64",
+  "__unaligned",
+]);
+
+const CALLING_CONV_KEYWORDS = new Set([
+  "__stdcall",
+  "_stdcall",
+  "stdcall",
+  "__cdecl",
+  "_cdecl",
+  "cdecl",
+  "__fastcall",
+  "_fastcall",
+  "fastcall",
+  "__thiscall",
+  "thiscall",
+  "__vectorcall",
+]);
+
 export function mapBuiltinScalar(raw: string): ScalarCType | undefined {
-  const normalized = stripTypeQualifiers(raw);
-  return PORTABLE_TYPEDEFS[normalized] ?? BUILTIN_SCALARS[normalized];
-}
-
-function stripAttributes(input: string): { text: string; callingConv?: CallingConvention } {
-  let callingConv: CallingConvention | undefined;
-  let out = input;
-  // Detect __attribute__((stdcall)) / __stdcall / __cdecl
-  if (/\b(__stdcall|stdcall)\b/.test(out)) {
-    callingConv = "stdcall";
-  } else if (/\b(__cdecl|cdecl)\b/.test(out)) {
-    callingConv = "cdecl";
-  }
-  // Remove balanced __attribute__((...))
-  while (true) {
-    const idx = out.indexOf("__attribute__");
-    if (idx === -1) break;
-    let i = idx + "__attribute__".length;
-    while (i < out.length && /\s/.test(out[i])) i++;
-    if (out[i] !== "(") break;
-    let depth = 0;
-    while (i < out.length) {
-      if (out[i] === "(") depth++;
-      else if (out[i] === ")") {
-        depth--;
-        if (depth === 0) {
-          i++;
-          break;
-        }
-      }
-      i++;
-    }
-    out = `${out.slice(0, idx)} ${out.slice(i)}`;
-  }
-  out = out.replace(/\b(__stdcall|__cdecl|__fastcall|__thiscall|__restrict__|__restrict|restrict|_Nullable|_Nonnull|_Null_unspecified)\b/g, " ");
-  return { text: out.replace(/\s+/g, " ").trim(), callingConv };
-}
-
-export function stripTypeQualifiers(raw: string): string {
-  return raw
-    .replace(/\b(const|volatile|restrict|__restrict__|__restrict|_Nullable|_Nonnull|_Null_unspecified|_Atomic)\b/g, " ")
+  const cleaned = raw
+    .replace(/\b(const|volatile|restrict|__restrict|__restrict__|signed\s+(?=char\b))\b/g, (m) =>
+      m.startsWith("signed") ? m : "",
+    )
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function splitTopLevelParams(text: string): string[] {
-  const result: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "(" || ch === "[") depth++;
-    else if (ch === ")" || ch === "]") depth--;
-    else if (ch === "," && depth === 0) {
-      result.push(text.slice(start, i).trim());
-      start = i + 1;
-    }
-  }
-  const tail = text.slice(start).trim();
-  if (tail) result.push(tail);
-  return result;
+  return PORTABLE_TYPEDEFS[cleaned] ?? BUILTIN_SCALARS[cleaned];
 }
 
 function findMatchingParen(str: string, openIdx: number): number {
@@ -151,31 +169,115 @@ function findMatchingParen(str: string, openIdx: number): number {
   return -1;
 }
 
-function findMatchingParenBackward(str: string, closeIdx: number): number {
+/**
+ * Extract calling convention ONLY from depth-0 attributes/keywords (never from nested callback params).
+ */
+export function extractTopLevelCallingConv(qualType: string): CallingConvention | undefined {
   let depth = 0;
-  for (let i = closeIdx; i >= 0; i--) {
-    if (str[i] === ")") depth++;
-    else if (str[i] === "(") {
-      depth--;
-      if (depth === 0) return i;
+  let i = 0;
+  let found: CallingConvention | undefined;
+  while (i < qualType.length) {
+    const ch = qualType[i];
+    if (depth === 0) {
+      if (qualType.startsWith("__attribute__", i)) {
+        const open1 = qualType.indexOf("(", i + 13);
+        if (open1 !== -1) {
+          const close1 = findMatchingParen(qualType, open1);
+          if (close1 !== -1) {
+            const attrBody = qualType.slice(open1, close1 + 1);
+            if (/\b(__stdcall|stdcall)\b/.test(attrBody)) found = "stdcall";
+            else if (/\b(__cdecl|cdecl)\b/.test(attrBody)) found = "cdecl";
+            i = close1 + 1;
+            continue;
+          }
+        }
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        let j = i + 1;
+        while (j < qualType.length && /[A-Za-z0-9_]/.test(qualType[j])) j++;
+        const word = qualType.slice(i, j);
+        if (word === "__stdcall" || word === "_stdcall" || word === "stdcall") found = "stdcall";
+        else if (word === "__cdecl" || word === "_cdecl" || word === "cdecl") found = "cdecl";
+        i = j;
+        continue;
+      }
     }
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    i++;
   }
-  return -1;
+  return found;
 }
 
-function makePointer(pointee: IrType, isConst: boolean, mode: StringPointerMode): IrType {
+/** Unwrap `_Atomic(T)` -> `T` cleanly while keeping balanced parentheses intact. */
+function unwrapAtomic(input: string): string {
+  let out = input;
+  let idx = out.indexOf("_Atomic");
+  while (idx !== -1) {
+    const beforeOk = idx === 0 || !/[A-Za-z0-9_]/.test(out[idx - 1]);
+    let after = idx + 7;
+    if (beforeOk && (after === out.length || !/[A-Za-z0-9_]/.test(out[after]))) {
+      while (after < out.length && /\s/.test(out[after])) after++;
+      if (out[after] === "(") {
+        const close = findMatchingParen(out, after);
+        if (close !== -1) {
+          const inner = out.slice(after + 1, close).trim();
+          out = `${out.slice(0, idx)} ${inner} ${out.slice(close + 1)}`;
+          idx = out.indexOf("_Atomic");
+          continue;
+        }
+      } else {
+        out = `${out.slice(0, idx)} ${out.slice(idx + 7)}`;
+        idx = out.indexOf("_Atomic");
+        continue;
+      }
+    }
+    idx = out.indexOf("_Atomic", idx + 7);
+  }
+  return out;
+}
+
+function splitTopLevelParams(paramsStr: string): string[] {
+  const trimmed = paramsStr.trim();
+  if (!trimmed || trimmed === "void") return [];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (ch === "," && depth === 0) {
+      parts.push(trimmed.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const last = trimmed.slice(start).trim();
+  if (last) parts.push(last);
+  return parts;
+}
+
+function makePointer(pointee: IrType, isConst: boolean, ctx: TypeResolveContext): IrType {
+  // Collapse `Fn(isPointer: false) *` into `Fn(isPointer: true)` (function pointer)
+  if (pointee.kind === "function" && !pointee.isPointer) {
+    return { ...pointee, isPointer: true };
+  }
+  // Collapse pointer to a non-pointer function typedef (`typedef int Fn(int); Fn *cb;` -> `Fn`)
+  if (pointee.kind === "typedef" && ctx.isNonPointerFunctionTypedef?.(pointee.name)) {
+    return pointee;
+  }
   if (pointee.kind === "scalar") {
     if (pointee.ctype === "c_void") {
       return { kind: "scalar", ctype: "c_void_p" };
     }
     if (pointee.ctype === "c_char") {
-      if (mode === "string" || (mode === "const-string" && isConst)) {
+      if (ctx.stringPointerMode === "string" || (ctx.stringPointerMode === "const-string" && isConst)) {
         return { kind: "scalar", ctype: "c_char_p" };
       }
       return { kind: "pointer", pointee, isConst };
     }
     if (pointee.ctype === "c_wchar") {
-      if (mode === "string" || (mode === "const-string" && isConst)) {
+      if (ctx.stringPointerMode === "string" || (ctx.stringPointerMode === "const-string" && isConst)) {
         return { kind: "scalar", ctype: "c_wchar_p" };
       }
       return { kind: "pointer", pointee, isConst };
@@ -184,98 +286,412 @@ function makePointer(pointee: IrType, isConst: boolean, mode: StringPointerMode)
   return { kind: "pointer", pointee, isConst };
 }
 
-/**
- * Parses a Clang normalized `qualType` string (optionally falling back to
- * `desugaredQualType` for unexposed system typedefs) into a portable `IrType`.
- */
-export function parseClangTypeString(
-  qualType: string,
-  ctx: TypeResolveContext,
-  desugaredQualType?: string,
-): IrType {
-  const { text, callingConv } = stripAttributes(qualType);
-  const cc = callingConv ?? ctx.defaultCallingConv;
+// ============================================================================
+// Recursive-descent C abstract declarator parser
+// ============================================================================
 
-  // 1. Check explicit typeOverrides first on bare identifier
-  const bare = stripTypeQualifiers(text);
+interface PtrOp {
+  isConstAfter: boolean;
+  cc?: CallingConvention;
+}
+
+type PostfixOp =
+  | { kind: "array"; length: number }
+  | { kind: "fn"; paramsRaw: string; cc?: CallingConvention };
+
+interface AbstractDeclAst {
+  ptrs: PtrOp[];
+  grouped?: AbstractDeclAst;
+  postfixes: PostfixOp[];
+}
+
+class CTypeParser {
+  private readonly src: string;
+  private pos = 0;
+
+  constructor(src: string) {
+    this.src = src;
+  }
+
+  private skipWs(): void {
+    while (this.pos < this.src.length && /\s/.test(this.src[this.pos])) this.pos++;
+  }
+
+  private peekChar(): string {
+    this.skipWs();
+    return this.src[this.pos] ?? "";
+  }
+
+  private readWord(): string | undefined {
+    this.skipWs();
+    const start = this.pos;
+    if (start >= this.src.length || !/[A-Za-z_]/.test(this.src[start])) return undefined;
+    let i = start + 1;
+    while (i < this.src.length && /[A-Za-z0-9_]/.test(this.src[i])) i++;
+    this.pos = i;
+    return this.src.slice(start, i);
+  }
+
+  /** Consume any `__attribute__((...))`, calling-conv keywords, or CVR qualifiers at the current position. */
+  private consumeQualsAndAttrs(): { isConst: boolean; cc?: CallingConvention } {
+    let isConst = false;
+    let cc: CallingConvention | undefined;
+
+    while (true) {
+      this.skipWs();
+      const save = this.pos;
+      if (this.src.startsWith("__attribute__", this.pos)) {
+        const open = this.src.indexOf("(", this.pos + 13);
+        if (open !== -1) {
+          const close = findMatchingParen(this.src, open);
+          if (close !== -1) {
+            const body = this.src.slice(open, close + 1);
+            if (/\b(__stdcall|stdcall)\b/.test(body)) cc = "stdcall";
+            else if (/\b(__cdecl|cdecl)\b/.test(body)) cc = "cdecl";
+            this.pos = close + 1;
+            continue;
+          }
+        }
+      }
+      if (this.src.startsWith("__declspec", this.pos)) {
+        const open = this.src.indexOf("(", this.pos + 10);
+        if (open !== -1) {
+          const close = findMatchingParen(this.src, open);
+          if (close !== -1) {
+            this.pos = close + 1;
+            continue;
+          }
+        }
+      }
+      const w = this.readWord();
+      if (!w) {
+        this.pos = save;
+        break;
+      }
+      if (CVR_QUALIFIERS.has(w)) {
+        if (w === "const") isConst = true;
+        continue;
+      }
+      if (CALLING_CONV_KEYWORDS.has(w)) {
+        if (w.includes("stdcall")) cc = "stdcall";
+        else if (w.includes("cdecl")) cc = "cdecl";
+        continue;
+      }
+      this.pos = save;
+      break;
+    }
+    return { isConst, cc };
+  }
+
+  parseBaseSpecifiers(): {
+    baseText: string;
+    tag?: "struct" | "union" | "enum";
+    tagName?: string;
+    isConst: boolean;
+    cc?: CallingConvention;
+  } {
+    let isConst = false;
+    let cc: CallingConvention | undefined;
+    const words: string[] = [];
+
+    const mergeMeta = (m: { isConst: boolean; cc?: CallingConvention }): void => {
+      if (m.isConst) isConst = true;
+      if (m.cc) cc = m.cc;
+    };
+
+    mergeMeta(this.consumeQualsAndAttrs());
+
+    // Check `struct`/`union`/`enum` elaborated specifier
+    const saveTag = this.pos;
+    const firstWord = this.readWord();
+    if (firstWord === "struct" || firstWord === "union" || firstWord === "enum") {
+      this.skipWs();
+      // Read tag name (may include `Parent::(anonymous at ...)` or `(unnamed struct at ...)` or plain ident)
+      let tagName = "";
+      while (this.pos < this.src.length) {
+        const ch = this.src[this.pos];
+        if (ch === "(") {
+          // Only part of tag name if `(unnamed...` or `(anonymous...`
+          const rest = this.src.slice(this.pos);
+          if (/^\((?:unnamed|anonymous)\b/.test(rest)) {
+            const close = findMatchingParen(this.src, this.pos);
+            if (close !== -1) {
+              tagName += this.src.slice(this.pos, close + 1);
+              this.pos = close + 1;
+              continue;
+            }
+          }
+          break;
+        }
+        if (ch === ":" && this.src[this.pos + 1] === ":") {
+          tagName += "::";
+          this.pos += 2;
+          continue;
+        }
+        if (/[A-Za-z0-9_$]/.test(ch)) {
+          const wStart = this.pos;
+          while (this.pos < this.src.length && /[A-Za-z0-9_$]/.test(this.src[this.pos])) this.pos++;
+          const w = this.src.slice(wStart, this.pos);
+          if (tagName.length > 0 && !tagName.endsWith("::")) {
+            // Rewind — this word is a trailing qualifier like `const` after `struct Foo`
+            this.pos = wStart;
+            break;
+          }
+          tagName += w;
+          continue;
+        }
+        if (/\s/.test(ch)) {
+          // Look ahead to see if `::` or `(unnamed` continues the tag
+          const wsSave = this.pos;
+          this.skipWs();
+          if (
+            tagName.length === 0 ||
+            this.src.startsWith("::", this.pos) ||
+            /^\((?:unnamed|anonymous)\b/.test(this.src.slice(this.pos))
+          ) {
+            continue;
+          }
+          this.pos = wsSave;
+          break;
+        }
+        break;
+      }
+      mergeMeta(this.consumeQualsAndAttrs());
+      return { baseText: `${firstWord} ${tagName}`.trim(), tag: firstWord, tagName: tagName.trim(), isConst, cc };
+    }
+    this.pos = saveTag;
+
+    // Collect built-in type specifiers (`unsigned long long int`) OR a single typedef identifier
+    while (true) {
+      mergeMeta(this.consumeQualsAndAttrs());
+      const save = this.pos;
+      const w = this.readWord();
+      if (!w) {
+        this.pos = save;
+        break;
+      }
+      if (words.length === 0) {
+        words.push(w);
+        if (!SPECIFIER_WORDS.has(w)) {
+          // Single typedef identifier — stop consuming base words, consume trailing qualifiers
+          mergeMeta(this.consumeQualsAndAttrs());
+          break;
+        }
+      } else if (SPECIFIER_WORDS.has(w)) {
+        words.push(w);
+      } else {
+        this.pos = save;
+        break;
+      }
+    }
+    mergeMeta(this.consumeQualsAndAttrs());
+
+    return { baseText: words.join(" "), isConst, cc };
+  }
+
+  /**
+   * Peek inside `(...)` at current position to determine whether it is a grouped abstract
+   * declarator (e.g. `(*)`, `(*[4])`, `(**)`, `(*(int))`, `(__stdcall *)`) vs a parameter list.
+   */
+  private isGroupedDeclaratorAt(openPos: number): boolean {
+    const closePos = findMatchingParen(this.src, openPos);
+    if (closePos === -1) return false;
+    const inner = this.src.slice(openPos + 1, closePos).trim();
+    if (!inner) return false;
+    // Strip leading calling-conv / attributes / CVR qualifiers inside parens
+    const sub = new CTypeParser(inner);
+    sub.consumeQualsAndAttrs();
+    const ch = sub.peekChar();
+    if (ch === "*" || ch === "[") return true;
+    if (ch === "(") {
+      return sub.isGroupedDeclaratorAt(sub.pos);
+    }
+    return false;
+  }
+
+  parseAbstractDeclarator(): AbstractDeclAst {
+    const ptrs: PtrOp[] = [];
+    while (this.peekChar() === "*") {
+      this.pos++; // consume `*`
+      const meta = this.consumeQualsAndAttrs();
+      ptrs.push({ isConstAfter: meta.isConst, cc: meta.cc });
+    }
+
+    let grouped: AbstractDeclAst | undefined;
+    if (this.peekChar() === "(" && this.isGroupedDeclaratorAt(this.pos)) {
+      const open = this.pos;
+      const close = findMatchingParen(this.src, open);
+      const innerStr = this.src.slice(open + 1, close);
+      this.pos = close + 1;
+      const innerParser = new CTypeParser(innerStr);
+      const preMeta = innerParser.consumeQualsAndAttrs();
+      grouped = innerParser.parseAbstractDeclarator();
+      if (preMeta.cc && grouped.ptrs.length > 0 && !grouped.ptrs[0].cc) {
+        grouped.ptrs[0].cc = preMeta.cc;
+      }
+    }
+
+    const postfixes: PostfixOp[] = [];
+    while (true) {
+      const ch = this.peekChar();
+      if (ch === "[") {
+        const close = this.src.indexOf("]", this.pos + 1);
+        if (close === -1) break;
+        const inner = this.src.slice(this.pos + 1, close).trim();
+        this.pos = close + 1;
+        // Incomplete array `[]` -> length 0 (flexible array member)
+        const len = inner === "" ? 0 : Number.parseInt(inner, 10);
+        postfixes.push({ kind: "array", length: Number.isFinite(len) && len >= 0 ? len : 0 });
+        continue;
+      }
+      if (ch === "(") {
+        const close = findMatchingParen(this.src, this.pos);
+        if (close === -1) break;
+        const paramsRaw = this.src.slice(this.pos + 1, close);
+        this.pos = close + 1;
+        const postMeta = this.consumeQualsAndAttrs();
+        postfixes.push({ kind: "fn", paramsRaw, cc: postMeta.cc });
+        continue;
+      }
+      break;
+    }
+
+    return { ptrs, grouped, postfixes };
+  }
+
+  isAtEnd(): boolean {
+    this.consumeQualsAndAttrs();
+    this.skipWs();
+    return this.pos >= this.src.length;
+  }
+}
+
+function parseParamList(paramsRaw: string, ctx: TypeResolveContext): { params: IrFunctionParam[]; variadic: boolean } {
+  const parts = splitTopLevelParams(paramsRaw);
+  const params: IrFunctionParam[] = [];
+  let variadic = false;
+  for (const part of parts) {
+    if (part === "...") {
+      variadic = true;
+      continue;
+    }
+    // Strip trailing parameter name if present in raw prototype strings (Clang normalized types omit names)
+    const pType = parseClangTypeString(part, ctx);
+    // C ABI parameter decay: `T[]` -> pointer
+    if (pType.kind === "array" && pType.length === 0) {
+      params.push({ type: makePointer(pType.element, false, ctx) });
+    } else {
+      params.push({ type: pType });
+    }
+  }
+  return { params, variadic };
+}
+
+function unwindDeclarator(
+  decl: AbstractDeclAst,
+  baseType: IrType,
+  baseIsConst: boolean,
+  inheritedCc: CallingConvention | undefined,
+  ctx: TypeResolveContext,
+): IrType {
+  // 1. Apply outer PointerPrefix* to baseType (first pointer receives `baseIsConst`)
+  let cur = baseType;
+  let pointeeConst = baseIsConst;
+  let pendingCc = inheritedCc;
+
+  for (const ptr of decl.ptrs) {
+    if (ptr.cc) pendingCc = ptr.cc;
+    cur = makePointer(cur, pointeeConst, ctx);
+    if (cur.kind === "function" && pendingCc) {
+      cur = { ...cur, callingConv: pendingCc };
+    }
+    pointeeConst = ptr.isConstAfter;
+  }
+
+  // 2. Apply postfixes right-to-left (so `[2][3]` builds `ARRAY(ARRAY(T, 3), 2)`!)
+  for (let i = decl.postfixes.length - 1; i >= 0; i--) {
+    const pf = decl.postfixes[i];
+    if (pf.kind === "array") {
+      cur = { kind: "array", element: cur, length: pf.length };
+    } else {
+      const { params, variadic } = parseParamList(pf.paramsRaw, ctx);
+      const cc = variadic ? "cdecl" : (pf.cc ?? pendingCc ?? ctx.defaultCallingConv);
+      cur = {
+        kind: "function",
+        returnType: cur,
+        params,
+        variadic,
+        callingConv: cc,
+        isPointer: false,
+      };
+    }
+  }
+
+  // 3. Recurse into grouped inner declarator (if any), passing `cur` as its target type
+  if (decl.grouped) {
+    cur = unwindDeclarator(decl.grouped, cur, false, pendingCc, ctx);
+  }
+
+  return cur;
+}
+
+function resolveBaseType(
+  base: { baseText: string; tag?: "struct" | "union" | "enum"; tagName?: string },
+  fullQualType: string,
+  desugaredQualType: string | undefined,
+  hasDeclarator: boolean,
+  ctx: TypeResolveContext,
+): IrType {
+  const bare = base.baseText.replace(/\s+/g, " ").trim();
+
+  // 1. Explicit typeOverrides
+  if (!hasDeclarator && Object.hasOwn(ctx.typeOverrides, bare)) {
+    return { kind: "override", expr: ctx.typeOverrides[bare] };
+  }
   if (Object.hasOwn(ctx.typeOverrides, bare)) {
     return { kind: "override", expr: ctx.typeOverrides[bare] };
   }
 
-  // 2. Check portable typedefs (`size_t`, `uint32_t`, `wchar_t`, ...) before desugaring
+  // 2. Portable typedefs (`size_t`, `uint32_t`, `wchar_t`, `intmax_t`, ...)
   if (Object.hasOwn(PORTABLE_TYPEDEFS, bare)) {
     return { kind: "scalar", ctype: PORTABLE_TYPEDEFS[bare] };
   }
 
-  // 3. Direct built-in scalar
+  // 3. Built-in scalars
   if (Object.hasOwn(BUILTIN_SCALARS, bare)) {
     return { kind: "scalar", ctype: BUILTIN_SCALARS[bare] };
   }
 
-  // 4. Function pointer / pointer-to-array / function type with parenthesized declarator:
-  //    e.g. `int (*)(int, const char *)`, `int (*[4])(int)`, `int (*)[4]`, `void (int, ...)`
-  const parsedComplex = tryParseFunctionOrGrouped(text, ctx, cc);
-  if (parsedComplex) return parsedComplex;
-
-  // 5. Trailing array dimensions: `T[10]`, `T[2][3]` -> ARRAY(ARRAY(T, 3), 2), `T[]`
-  const arrMatch = /^(.+?)((?:\s*\[\d*\])+)$/.exec(text);
-  if (arrMatch) {
-    const elemStr = arrMatch[1].trim();
-    const dimsStr = arrMatch[2];
-    const dims: string[] = [];
-    const dimRe = /\[(\d*)\]/g;
-    let dm: RegExpExecArray | null;
-    while ((dm = dimRe.exec(dimsStr)) !== null) {
-      dims.push(dm[1]);
-    }
-    let result = parseClangTypeString(elemStr, ctx);
-    for (let i = dims.length - 1; i >= 0; i--) {
-      const lenStr = dims[i];
-      if (lenStr === "") {
-        // Incomplete outermost array (`T[]` in parameter or flexible array member)
-        result = makePointer(result, i === dims.length - 1 && /\bconst\b/.test(elemStr), ctx.stringPointerMode);
-      } else {
-        result = { kind: "array", element: result, length: Number(lenStr) };
-      }
-    }
-    return result;
+  // 4. Unsupported ABI primitives (emit diagnostic instead of silent wrong type)
+  if (bare.includes("_Complex") || bare.includes("__complex__")) {
+    ctx.onDiagnostic?.(`Unsupported C complex type "${fullQualType}"; falling back to c_void_p.`);
+    return { kind: "scalar", ctype: "c_void_p" };
+  }
+  if (bare.includes("__int128")) {
+    ctx.onDiagnostic?.(`Unsupported 128-bit integer type "${fullQualType}"; falling back to c_void_p.`);
+    return { kind: "scalar", ctype: "c_void_p" };
+  }
+  if (bare === "_Float16" || bare === "__fp16") {
+    ctx.onDiagnostic?.(`Unsupported half-precision float "${fullQualType}"; falling back to c_uint16.`);
+    return { kind: "scalar", ctype: "c_uint16" };
   }
 
-  // 6. Trailing pointer `*` (with optional `const`/`volatile` after `*`)
-  const ptrMatch = /^(.+?)\s*\*\s*(?:(?:const|volatile)\s*)*$/.exec(text);
-  if (ptrMatch) {
-    const pointeeStr = ptrMatch[1].trim();
-    const isConstPointee = /\bconst\b/.test(pointeeStr) && !pointeeStr.includes("*");
-    // Propagate desugared pointee when pointer points to an unknown typedef
-    let desugaredPointee: string | undefined;
-    if (desugaredQualType) {
-      const dm = /^(.+?)\s*\*\s*(?:(?:const|volatile)\s*)*$/.exec(stripAttributes(desugaredQualType).text);
-      if (dm) desugaredPointee = dm[1].trim();
-    }
-    const pointee = parseClangTypeString(pointeeStr, ctx, desugaredPointee);
-    return makePointer(pointee, isConstPointee, ctx.stringPointerMode);
-  }
-
-  // 7. Elaborated struct/union/enum: `struct Foo`, `union Bar`, `enum Baz`
-  const tagMatch = /^(struct|union|enum)\s+(.+)$/.exec(bare);
-  if (tagMatch) {
-    const tag = tagMatch[1] as "struct" | "union" | "enum";
-    const tagName = tagMatch[2].trim();
-    if (tag === "enum") {
-      const resolved = ctx.resolveEnum(tagName);
+  // 5. Elaborated `struct`/`union`/`enum`
+  if (base.tag && base.tagName) {
+    if (base.tag === "enum") {
+      const resolved = ctx.resolveEnum(base.tagName);
       if (resolved) return { kind: "enum", name: resolved.name, underlying: resolved.underlying };
       return { kind: "scalar", ctype: "c_int32" };
     }
-    const resolvedName = ctx.resolveRecordName(tag, tagName);
+    const resolvedName = ctx.resolveRecordName(base.tag, base.tagName);
     if (resolvedName) {
-      return { kind: "record", name: resolvedName, tag };
+      return { kind: "record", name: resolvedName, tag: base.tag };
     }
-    // Synthesize opaque record name if Clang referenced a tag directly
-    const cleanTag = tagName.replace(/[^A-Za-z0-9_]/g, "_");
-    return { kind: "record", name: `${tag}_${cleanTag}`, tag };
+    const cleanTag = base.tagName.replace(/[^A-Za-z0-9_]/g, "_");
+    return { kind: "record", name: `${base.tag}_${cleanTag}`, tag: base.tag };
   }
 
-  // 8. Known user typedef, record alias, or enum alias
+  // 6. Known user typedef, record alias, or enum alias
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(bare)) {
     const recordAlias = ctx.resolveRecordAlias?.(bare);
     if (recordAlias) {
@@ -290,109 +706,54 @@ export function parseClangTypeString(
     }
   }
 
-  // 9. Fallback to Clang's desugaredQualType (e.g. internal SDK typedefs like `__uint32_t`, `FILE`, etc.)
-  if (desugaredQualType && desugaredQualType !== qualType) {
+  // 7. Fallback to Clang's desugaredQualType when resolving the full type
+  if (!hasDeclarator && desugaredQualType && desugaredQualType !== fullQualType) {
     return parseClangTypeString(desugaredQualType, ctx);
   }
 
-  // Last resort: unknown opaque pointer-sized / int fallback
-  if (bare.includes("int") || bare.includes("long")) {
-    return { kind: "scalar", ctype: "c_int32" };
-  }
+  ctx.onDiagnostic?.(`Could not resolve C type "${fullQualType}" (base "${bare}"); falling back to c_void_p.`);
   return { kind: "scalar", ctype: "c_void_p" };
 }
 
-function tryParseFunctionOrGrouped(
-  text: string,
+/**
+ * Parses a Clang normalized `qualType` string (optionally falling back to
+ * `desugaredQualType` for unexposed system typedefs) into a portable `IrType`.
+ */
+export function parseClangTypeString(
+  qualType: string,
   ctx: TypeResolveContext,
-  cc: CallingConvention,
-): IrType | undefined {
-  // Case A: Function pointer or array of function pointers:
-  //   `<ret> (*)(<params>)`
-  //   `<ret> (*[N])(<params>)`
-  //   `<ret> (**)(<params>)`
-  //   `<ret> (*const)(<params>)`
-  if (text.endsWith(")")) {
-    const paramsOpen = findMatchingParenBackward(text, text.length - 1);
-    if (paramsOpen > 0) {
-      const beforeParams = text.slice(0, paramsOpen).trim();
-      const paramsRaw = text.slice(paramsOpen + 1, -1).trim();
-
-      // Check if beforeParams ends with `(*...)` — function pointer / array of fn ptrs
-      if (beforeParams.endsWith(")")) {
-        const declOpen = findMatchingParenBackward(beforeParams, beforeParams.length - 1);
-        if (declOpen >= 0) {
-          const innerDecl = beforeParams.slice(declOpen + 1, -1).trim();
-          const retStr = beforeParams.slice(0, declOpen).trim();
-
-          // Function pointer: `(*)` or `(* const)` or `(**)` or `(*[N])`
-          if (innerDecl.startsWith("*")) {
-            const retType = parseClangTypeString(retStr, ctx);
-            const { params, variadic } = parseParamList(paramsRaw, ctx);
-            const fnType: IrType = { kind: "function", returnType: retType, params, variadic, callingConv: cc };
-
-            // Count stars and optional array dimensions inside `innerDecl`
-            const arrInDecl = /^(\*+)\s*(?:const|volatile)?\s*\[(\d+)\]$/.exec(innerDecl);
-            if (arrInDecl) {
-              let wrapped: IrType = fnType;
-              for (let s = 1; s < arrInDecl[1].length; s++) {
-                wrapped = { kind: "pointer", pointee: wrapped };
-              }
-              return { kind: "array", element: wrapped, length: Number(arrInDecl[2]) };
-            }
-            const stars = (innerDecl.match(/\*/g) ?? []).length;
-            let wrapped: IrType = fnType;
-            // In ctypes, CFUNCTYPE(...) IS already a function pointer (1 star);
-            // extra stars (`**`) wrap in POINTER(CFUNCTYPE(...)).
-            for (let s = 1; s < stars; s++) {
-              wrapped = { kind: "pointer", pointee: wrapped };
-            }
-            return wrapped;
-          }
-        }
-      }
-
-      // Plain function prototype type (on FunctionDecl or typedef `typedef int Fn(int);`):
-      // Exclude `struct (unnamed at ...)` which also ends with `)`!
-      if (!beforeParams.endsWith("struct") && !beforeParams.endsWith("union") && !beforeParams.endsWith("enum")) {
-        const retType = parseClangTypeString(beforeParams, ctx);
-        const { params, variadic } = parseParamList(paramsRaw, ctx);
-        return { kind: "function", returnType: retType, params, variadic, callingConv: cc };
-      }
-    }
+  desugaredQualType?: string,
+): IrType {
+  const cleaned = unwrapAtomic(qualType).trim();
+  if (!cleaned) {
+    return { kind: "scalar", ctype: "c_void_p" };
   }
 
-  // Case B: Pointer to fixed-size array: `int (*)[4]`
-  const ptrToArr = /^(.+?)\s*\(\s*\*\s*(?:const|volatile)?\s*\)\s*\[(\d+)\]$/.exec(text);
-  if (ptrToArr) {
-    const elemType = parseClangTypeString(ptrToArr[1].trim(), ctx);
-    return {
-      kind: "pointer",
-      pointee: { kind: "array", element: elemType, length: Number(ptrToArr[2]) },
-    };
+  const parser = new CTypeParser(cleaned);
+  const base = parser.parseBaseSpecifiers();
+  const decl = parser.parseAbstractDeclarator();
+  const hasDeclarator = decl.ptrs.length > 0 || decl.grouped !== undefined || decl.postfixes.length > 0;
+
+  // If the base type is an unknown system typedef AND we have a desugaredQualType,
+  // prefer parsing `desugaredQualType` directly so wrappers (pointers/arrays) stay intact!
+  const bare = base.baseText.replace(/\s+/g, " ").trim();
+  const isKnownBase =
+    Object.hasOwn(ctx.typeOverrides, bare) ||
+    Object.hasOwn(PORTABLE_TYPEDEFS, bare) ||
+    Object.hasOwn(BUILTIN_SCALARS, bare) ||
+    base.tag !== undefined ||
+    ctx.resolveRecordAlias?.(bare) !== undefined ||
+    ctx.resolveEnumAlias?.(bare) !== undefined ||
+    ctx.hasTypedef(bare);
+
+  if (!isKnownBase && desugaredQualType && desugaredQualType !== qualType) {
+    return parseClangTypeString(desugaredQualType, ctx);
   }
 
-  return undefined;
-}
-
-function parseParamList(paramsRaw: string, ctx: TypeResolveContext): { params: IrFunctionParam[]; variadic: boolean } {
-  if (!paramsRaw || paramsRaw === "void") {
-    return { params: [], variadic: false };
+  const baseType = resolveBaseType(base, qualType, desugaredQualType, hasDeclarator, ctx);
+  if (!hasDeclarator) {
+    return baseType;
   }
-  const parts = splitTopLevelParams(paramsRaw);
-  const params: IrFunctionParam[] = [];
-  let variadic = false;
-  for (const part of parts) {
-    if (part === "...") {
-      variadic = true;
-      continue;
-    }
-    params.push({ type: parseClangTypeString(part, ctx) });
-  }
-  return { params, variadic };
-}
 
-export function findOpenParen(str: string, start = 0): number {
-  const idx = str.indexOf("(", start);
-  return idx === -1 ? -1 : findMatchingParen(str, idx);
+  return unwindDeclarator(decl, baseType, base.isConst, base.cc, ctx);
 }

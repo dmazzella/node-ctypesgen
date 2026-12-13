@@ -29,6 +29,10 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
 
+      - name: Configure MSVC toolchain (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Verify Clang toolchain
         run: clang --version
 
@@ -39,7 +43,7 @@ jobs:
         run: npm run build && npm run typecheck
 
       - name: Run full test suite (default mode)
-        run: npm test
+        run: node scripts/run-tests.ts tests/unit tests/integration
 
       - name: Run integration tests (mirror mode / Electron-safe)
-        run: npm run test:mirrored
+        run: node scripts/run-tests.ts --mirrored tests/integration

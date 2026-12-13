@@ -8,8 +8,10 @@ import {
   type FFIFunction,
   type FFIType,
   type LibraryOptions,
+  type PointerInstance,
+  type PointerTypeDef,
 } from "node-ctypes";
-import type { CallingConvention, PlatformLibraries } from "../config.ts";
+import { cleanLibraryBaseName, type CallingConvention } from "../config.ts";
 
 export interface LibrarySpec {
   readonly libraryName: string;
@@ -21,6 +23,8 @@ export interface LibrarySpec {
   readonly runtimeLibdirs?: readonly string[];
   readonly libraryEnvVar?: string;
   readonly callingConv?: CallingConvention;
+  /** Base directory for resolving relative `runtimeLibdirs` (e.g. `import.meta.dirname`). */
+  readonly baseDir?: string;
 }
 
 export interface LoadLibraryOptions {
@@ -28,7 +32,7 @@ export interface LoadLibraryOptions {
   path?: string | null;
   /** Additional search directories prepended before embedded `runtimeLibdirs`. */
   searchDirs?: string[];
-  /** Options forwarded to `CDLL` / `WinDLL` (`mode`, `winmode`, `use_errno`, `use_last_error`, etc.). */
+  /** Options forwarded to `CDLL` / `WinDLL` (`mode`, `winmode`, `use_errno`, `use_last_error`, `handle`, etc.). */
   libraryOptions?: number | LibraryOptions;
   /** Override the loader class (`CDLL`, `WinDLL`, or custom subclass). */
   dllClass?: typeof CDLL;
@@ -39,12 +43,20 @@ export interface BindFunctionOptions {
   optional?: boolean;
 }
 
+function isFileSync(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve candidate library paths in search priority order:
- * 1. Explicit `path` argument (string or `null`)
+ * 1. Explicit `path` argument (string or `null`), or `[null]` when `libraryOptions.handle` is supplied
  * 2. Environment variable (`spec.libraryEnvVar`)
- * 3. `searchDirs` + `spec.runtimeLibdirs` joined with platform filenames (if existing on disk)
- * 4. `node-ctypes`'s `find_library(spec.libraryName)`
+ * 3. `searchDirs` + `spec.runtimeLibdirs` (resolved relative to `spec.baseDir`) joined with platform filenames
+ * 4. `node-ctypes`'s `find_library(cleanLibraryBaseName(spec.libraryName))`
  * 5. Raw platform filenames (for OS dynamic linker resolution)
  */
 export function resolveLibraryCandidates(
@@ -56,6 +68,13 @@ export function resolveLibraryCandidates(
   }
   if (pathOrOptions?.path !== undefined) {
     return [pathOrOptions.path];
+  }
+  if (
+    pathOrOptions?.libraryOptions !== undefined &&
+    typeof pathOrOptions.libraryOptions === "object" &&
+    pathOrOptions.libraryOptions.handle !== undefined
+  ) {
+    return [null];
   }
 
   const candidates: string[] = [];
@@ -80,16 +99,25 @@ export function resolveLibraryCandidates(
         ? "darwin"
         : "linux";
   const platNames = spec.libraries[plat] ?? [];
-  const dirs = [...(pathOrOptions?.searchDirs ?? []), ...(spec.runtimeLibdirs ?? [])];
 
-  for (const dir of dirs) {
+  for (const dir of pathOrOptions?.searchDirs ?? []) {
+    const resolvedDir = path.resolve(dir);
     for (const file of platNames) {
-      const full = path.join(dir, file);
-      if (fs.existsSync(full)) add(full);
+      const full = path.join(resolvedDir, file);
+      if (isFileSync(full)) add(full);
     }
   }
 
-  const discovered = find_library(spec.libraryName);
+  const baseDir = spec.baseDir ?? process.cwd();
+  for (const dir of spec.runtimeLibdirs ?? []) {
+    const resolvedDir = path.isAbsolute(dir) ? dir : path.resolve(baseDir, dir);
+    for (const file of platNames) {
+      const full = path.join(resolvedDir, file);
+      if (isFileSync(full)) add(full);
+    }
+  }
+
+  const discovered = find_library(cleanLibraryBaseName(spec.libraryName));
   if (discovered) add(discovered);
 
   for (const file of platNames) {
@@ -134,7 +162,8 @@ export function openLibrary(
 
 /**
  * Bind an exported native function on an opened `CDLL` / `WinDLL` instance.
- * When `options.optional` is `true`, returns `undefined` if the symbol is absent.
+ * Preserves explicit `abi` (`"cdecl"` or `"stdcall"`). When `options.optional` is `true`,
+ * returns `undefined` if the symbol is absent (while still throwing if the library is closed).
  */
 export function bindFunction(
   lib: CDLL,
@@ -146,17 +175,18 @@ export function bindFunction(
   if (options?.optional) {
     try {
       lib.symbol(symbolName);
-    } catch {
+    } catch (err) {
+      if (!lib.loaded) throw err;
       return undefined;
     }
   }
-  const fnOpts = options?.abi === "stdcall" ? { abi: "stdcall" as const } : undefined;
+  const fnOpts = options?.abi ? { abi: options.abi } : undefined;
   return lib.func(symbolName, restype, argtypes, fnOpts);
 }
 
 /**
  * Bind an exported global variable via `type.in_dll(lib, symbolName)`.
- * When `optional` is `true`, returns `undefined` if the symbol is absent.
+ * When `optional` is `true`, returns `undefined` if the symbol is absent (rethrows if closed).
  */
 export function bindVariable<T>(
   lib: CDLL,
@@ -166,12 +196,33 @@ export function bindVariable<T>(
 ): T | undefined {
   if (optional) {
     try {
-      return type.in_dll(lib, symbolName);
-    } catch {
+      lib.symbol(symbolName);
+    } catch (err) {
+      if (!lib.loaded) throw err;
       return undefined;
     }
   }
   return type.in_dll(lib, symbolName);
+}
+
+/**
+ * Bind an exported incomplete array global (`extern T table[];`) using the symbol's own address
+ * (`pointerType.fromAddress(lib.symbol(symbolName))`), rather than dereferencing it via `in_dll`.
+ */
+export function bindExternArray<T>(
+  lib: CDLL,
+  symbolName: string,
+  pointerType: PointerTypeDef<T>,
+  optional?: boolean,
+): PointerInstance<T> | undefined {
+  let addr: bigint;
+  try {
+    addr = lib.symbol(symbolName);
+  } catch (err) {
+    if (optional && lib.loaded) return undefined;
+    throw err;
+  }
+  return pointerType.fromAddress(addr);
 }
 
 /**
@@ -206,7 +257,7 @@ export function createExecutorProxy<T extends Record<string, unknown>>(
   executorTarget: ExecutorTarget,
   functionNames: readonly string[],
 ): Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> {
-  const proxy: Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined> = {};
+  const proxy = Object.create(null) as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined>;
   for (const name of functionNames) {
     defineLazyProperty(proxy, name, () => {
       const fn = bindings[name] as FFIFunction | undefined;

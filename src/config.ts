@@ -139,12 +139,34 @@ export interface NormalizedOptions {
   cwd: string;
 }
 
+const VALID_ACTIONS = new Set<SymbolRuleAction>(["always", "if_needed", "never", "optional"]);
+const VALID_KINDS = new Set<SymbolKind>(["function", "struct", "union", "enum", "typedef", "macro", "variable"]);
+
+/**
+ * Compile a regex pattern while stripping stateful `g`/`y` flags so repeated `.test()` calls
+ * never suffer from `lastIndex` alternating-match bugs.
+ */
 function compileRegex(input: string | RegExp): RegExp {
-  return input instanceof RegExp ? input : new RegExp(input);
+  if (input instanceof RegExp) {
+    const flags = input.flags.replace(/[gy]/g, "");
+    return new RegExp(input.source, flags);
+  }
+  return new RegExp(input);
+}
+
+export function deriveDtsPath(outFile: string): string {
+  if (/\.mjs$/i.test(outFile)) return outFile.replace(/\.mjs$/i, ".d.mts");
+  if (/\.cjs$/i.test(outFile)) return outFile.replace(/\.cjs$/i, ".d.cts");
+  if (/\.js$/i.test(outFile)) return outFile.replace(/\.js$/i, ".d.ts");
+  return `${outFile}.d.ts`;
+}
+
+export function cleanLibraryBaseName(libraryName: string): string {
+  return libraryName.replace(/^lib/, "").replace(/\.(dll|so(\.\d+)*|dylib)$/i, "");
 }
 
 export function defaultLibrariesFor(libraryName: string): Required<PlatformLibraries> {
-  const clean = libraryName.replace(/^lib/, "").replace(/\.(dll|so(\.\d+)*|dylib)$/i, "");
+  const clean = cleanLibraryBaseName(libraryName);
   return {
     win32: [`${clean}.dll`, `lib${clean}.dll`],
     darwin: [`lib${clean}.dylib`, `${clean}.dylib`],
@@ -153,30 +175,77 @@ export function defaultLibrariesFor(libraryName: string): Required<PlatformLibra
 }
 
 export function normalizeOptions(options: GenerateOptions): NormalizedOptions {
+  if (!options || typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("options must be a non-null object");
+  }
   if (!options.libraryName || typeof options.libraryName !== "string") {
     throw new TypeError("options.libraryName must be a non-empty string");
+  }
+  if (options.headers !== undefined && !Array.isArray(options.headers)) {
+    throw new TypeError("options.headers must be an array of header paths");
   }
   const headers = options.headers ?? [];
   if (headers.length === 0 && options.source === undefined) {
     throw new TypeError("At least one header path (`headers`) or inline `source` is required");
   }
+
+  const format = options.format ?? "js";
+  if (format !== "js" && format !== "ts") {
+    throw new TypeError(`Invalid options.format "${String(format)}": expected "js" or "ts"`);
+  }
+
+  const callingConv = options.callingConv ?? "cdecl";
+  if (callingConv !== "cdecl" && callingConv !== "stdcall") {
+    throw new TypeError(`Invalid options.callingConv "${String(callingConv)}": expected "cdecl" or "stdcall"`);
+  }
+
+  const bindingMode = options.bindingMode ?? "lazy";
+  if (bindingMode !== "lazy" && bindingMode !== "eager") {
+    throw new TypeError(`Invalid options.bindingMode "${String(bindingMode)}": expected "lazy" or "eager"`);
+  }
+
+  const stringPointerMode = options.stringPointerMode ?? "string";
+  if (stringPointerMode !== "string" && stringPointerMode !== "const-string" && stringPointerMode !== "pointer") {
+    throw new TypeError(
+      `Invalid options.stringPointerMode "${String(stringPointerMode)}": expected "string", "const-string", or "pointer"`,
+    );
+  }
+
   const defaults = defaultLibrariesFor(options.libraryName);
   const libraries: Required<PlatformLibraries> = {
     win32: options.libraries?.win32 ?? defaults.win32,
     darwin: options.libraries?.darwin ?? defaults.darwin,
     linux: options.libraries?.linux ?? defaults.linux,
   };
-  const symbolRules: NormalizedSymbolRule[] = (options.symbolRules ?? []).map((rule) => ({
-    action: rule.action,
-    pattern: compileRegex(rule.pattern),
-    kind: rule.kind,
-  }));
+
+  if (options.symbolRules !== undefined && !Array.isArray(options.symbolRules)) {
+    throw new TypeError("options.symbolRules must be an array");
+  }
+  const symbolRules: NormalizedSymbolRule[] = (options.symbolRules ?? []).map((rule, idx) => {
+    if (!VALID_ACTIONS.has(rule.action)) {
+      throw new TypeError(`Invalid symbolRules[${idx}].action "${String(rule.action)}"`);
+    }
+    if (rule.kind !== undefined && !VALID_KINDS.has(rule.kind)) {
+      throw new TypeError(`Invalid symbolRules[${idx}].kind "${String(rule.kind)}"`);
+    }
+    return {
+      action: rule.action,
+      pattern: compileRegex(rule.pattern),
+      kind: rule.kind,
+    };
+  });
+
+  const typeOverrides = options.typeOverrides ?? {};
+  for (const [key, val] of Object.entries(typeOverrides)) {
+    if (typeof val !== "string" || val.trim().length === 0) {
+      throw new TypeError(`Invalid options.typeOverrides["${key}"]: must be a non-empty type expression`);
+    }
+  }
+
   const headerPatterns = (options.headerPatterns ?? []).map(compileRegex);
-  const format = options.format ?? "js";
   const outFile = options.outFile;
   const outDtsFile =
-    options.outDtsFile ??
-    (format === "js" && outFile !== undefined ? outFile.replace(/\.(m?js)$/i, ".d.ts") : undefined);
+    options.outDtsFile ?? (format === "js" && outFile !== undefined ? deriveDtsPath(outFile) : undefined);
 
   return {
     headers,
@@ -204,14 +273,14 @@ export function normalizeOptions(options: GenerateOptions): NormalizedOptions {
     embedPreamble: options.embedPreamble ?? true,
     runtimeImport: options.runtimeImport ?? "@node-ctypes/ctypesgen/runtime",
     nodeCtypesImport: options.nodeCtypesImport ?? "node-ctypes",
-    callingConv: options.callingConv ?? "cdecl",
-    bindingMode: options.bindingMode ?? "lazy",
-    stringPointerMode: options.stringPointerMode ?? "string",
+    callingConv,
+    bindingMode,
+    stringPointerMode,
     executor: options.executor ?? true,
     banner:
       options.banner ??
       `Auto-generated by @node-ctypes/ctypesgen for "${options.libraryName}". Do not edit manually.`,
-    typeOverrides: options.typeOverrides ?? {},
+    typeOverrides,
     cwd: options.cwd ?? process.cwd(),
   };
 }
