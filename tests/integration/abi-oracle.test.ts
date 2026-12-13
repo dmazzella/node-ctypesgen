@@ -101,7 +101,14 @@ describe("ABI oracle integration (JS+d.ts and single-file TS)", () => {
   });
 
   after(() => {
-    if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (tmpDir) {
+      // On Windows a recently loaded DLL can remain mapped until GC finalizes dependent in_dll views.
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of temp directory
+      }
+    }
   });
 
   it("passes tsc --strict --noUnusedLocals on both .d.ts consumer and raw.ts (nominal handles, enums, asymmetric fields)", () => {
