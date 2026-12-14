@@ -29,6 +29,9 @@
     },
     "./package.json": "./package.json"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "bin",
     "dist",
@@ -71,7 +74,7 @@
     }
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "node-ctypes": "^2.18.2",
     "typedoc": "^0.28.20",
     "typescript": "~6.0.3"
