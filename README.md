@@ -1,4 +1,9 @@
-# @node-ctypes/ctypesgen
+# `@node-ctypes/ctypesgen`
+
+[![npm version](https://img.shields.io/npm/v/@node-ctypes/ctypesgen.svg)](https://www.npmjs.com/package/@node-ctypes/ctypesgen)
+[![npm downloads](https://img.shields.io/npm/dm/@node-ctypes/ctypesgen.svg)](https://www.npmjs.com/package/@node-ctypes/ctypesgen)
+[![CI](https://github.com/dmazzella/node-ctypesgen/actions/workflows/ci.yml/badge.svg)](https://github.com/dmazzella/node-ctypesgen/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 Clang-AST-based C header binding generator for [`node-ctypes`](https://github.com/dmazzella/node-ctypes), inspired by [`pypdfium2-team/ctypesgen`](https://github.com/pypdfium2-team/ctypesgen).
 
@@ -98,13 +103,13 @@ raw.close();
 
 ## Guides
 
-- [Getting Started](guides/getting-started.md) — installation, first binding, JS vs TS output
-- [CLI & Configuration Reference](guides/cli-and-config.md) — every CLI flag and JSON config option
-- [Symbol Rules & Multi-Header Filtering](guides/symbol-rules.md) — `always`, `if_needed`, `never`, `optional`, transitive closure
-- [Types, Struct Layouts & Macros](guides/types-and-macros.md) — `#pragma pack`, bitfields, `_anonymous_`, opaque handles, `#define` evaluation
-- [Executor, Async & Mirror Mode](guides/executor-and-mirror.md) — `.on(executor)`, `callOn`, Electron/mirror safety, `--no-embed-preamble`
-- [Real-World Example: PDFium](guides/pdfium-example.md) — multi-header config, callback structs, optional XFA/V8 exports
+- [Getting Started](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/getting-started.md) — installation, first binding, JS vs TS output
+- [CLI & Configuration Reference](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/cli-and-config.md) — every CLI flag and JSON config option
+- [Symbol Rules & Multi-Header Filtering](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/symbol-rules.md) — `always`, `if_needed`, `never`, `optional`, transitive closure
+- [Types, Struct Layouts & Macros](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/types-and-macros.md) — `#pragma pack`, bitfields, `_anonymous_`, opaque handles, `#define` evaluation
+- [Executor, Async & Mirror Mode](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/executor-and-mirror.md) — `.on(executor)`, `callOn`, Electron/mirror safety, `--no-embed-preamble`
+- [Real-World Example: PDFium](https://github.com/dmazzella/node-ctypesgen/blob/main/guides/pdfium-example.md) — multi-header config, callback structs, optional XFA/V8 exports
 
 ## License
 
-MIT — Copyright (c) 2026 Damiano Mazzella. See [LICENSE](LICENSE).
+MIT — Copyright (c) 2026 Damiano Mazzella. See [LICENSE](https://github.com/dmazzella/node-ctypesgen/blob/main/LICENSE).
